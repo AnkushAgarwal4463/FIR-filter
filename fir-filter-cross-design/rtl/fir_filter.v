@@ -1,4 +1,3 @@
-
 module fir_filter #(
     parameter integer DATA_WIDTH  = 8,
     parameter integer COEFF_WIDTH = 8,
@@ -15,9 +14,15 @@ module fir_filter #(
 );
 
     // ========================================================
-    // 1. Parameter validation
+    // 1. Parameter validation (simulation only)
+    //
+    // Yosys cannot evaluate $error inside an initial block, so the
+    // checks are hidden from synthesis. The flow scripts
+    // (scripts/run_fir_flow.sh) validate the same parameters before
+    // synthesis, and simulation still runs these checks.
     // ========================================================
 
+`ifndef SYNTHESIS
     initial begin
         if (DATA_WIDTH < 2)
             $error("DATA_WIDTH must be at least 2.");
@@ -25,17 +30,22 @@ module fir_filter #(
         if (COEFF_WIDTH < 2)
             $error("COEFF_WIDTH must be at least 2.");
 
-        if (TAPS != 4 && TAPS != 8 && TAPS != 12)
-            $error("TAPS must be 4, 8, or 12.");
+        if (TAPS < 4 || TAPS > 32 || (TAPS % 4) != 0)
+            $error("TAPS must be a multiple of 4 between 4 and 32.");
 
-        if (ACC_WIDTH < DATA_WIDTH + COEFF_WIDTH + 4)
+        if (ACC_WIDTH < DATA_WIDTH + COEFF_WIDTH + $clog2(TAPS))
             $error("ACC_WIDTH is too small for this FIR configuration.");
     end
+`endif
 
     // ========================================================
     // 2. Coefficient definition
     //
-    // Coefficients remain unchanged across all configurations.
+    // Every tap from 0 to 31 has a fixed, NON-ZERO coefficient.
+    // A zero coefficient lets synthesis delete that tap, so a
+    // larger TAPS value would silently produce the same netlist.
+    // Coefficients 0-11 are unchanged from the earlier version, so
+    // TAPS = 4, 8 and 12 synthesize exactly as before.
     // ========================================================
 
     function signed [COEFF_WIDTH-1:0] get_coeff;
@@ -57,6 +67,27 @@ module fir_filter #(
                 9:  get_coeff = -3;
                 10: get_coeff =  4;
                 11: get_coeff = -2;
+
+                12: get_coeff =  5;
+                13: get_coeff = -3;
+                14: get_coeff =  2;
+                15: get_coeff =  4;
+                16: get_coeff = -6;
+                17: get_coeff =  3;
+                18: get_coeff = -1;
+                19: get_coeff =  2;
+                20: get_coeff = -5;
+                21: get_coeff =  1;
+                22: get_coeff =  6;
+                23: get_coeff = -2;
+                24: get_coeff =  3;
+                25: get_coeff = -4;
+                26: get_coeff =  5;
+                27: get_coeff =  1;
+                28: get_coeff = -3;
+                29: get_coeff =  2;
+                30: get_coeff = -6;
+                31: get_coeff =  4;
 
                 default: get_coeff = 0;
 
