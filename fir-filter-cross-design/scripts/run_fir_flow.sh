@@ -20,8 +20,8 @@ export COEFF_WIDTH="${COEFF_WIDTH:-8}"
 export ACC_WIDTH="${ACC_WIDTH:-$((DATA_WIDTH + COEFF_WIDTH + 8))}"
 export UTIL="${UTIL:-40}"
 export CLK_PERIOD="${CLK_PERIOD:-${CLK_PERIOD_NS:-10.0}}"
-export ENABLE_REPAIR_TIMING="${ENABLE_REPAIR_TIMING:-1}"
-export CORE_AREA_SCALE="${CORE_AREA_SCALE:-0.7}"
+export ENABLE_REPAIR_TIMING="${ENABLE_REPAIR_TIMING:-0}"
+export CORE_AREA_SCALE="${CORE_AREA_SCALE:-1.0}"
 
 # Floorplan mode.
 #   utilization : die/core are derived from UTIL and CORE_AREA_SCALE.
@@ -80,8 +80,8 @@ esac
 # and is cleared so that no fake "requested utilization" is recorded.
 if [[ "$FLOORPLAN_MODE" == "utilization" ]]; then
     case "$UTIL" in
-        20|30|40|50|60|70|80) ;;
-        *) echo "ERROR: UTIL must be 20, 30, 40, 50, 60, 70, or 80."; exit 2 ;;
+        30|40|50|60|70|80) ;;
+        *) echo "ERROR: UTIL must be 30, 40, 50, 60, 70, or 80."; exit 2 ;;
     esac
 else
     export UTIL=""
@@ -103,8 +103,8 @@ fi
 }
 
 case "$CLK_PERIOD" in
-    5|5.0|7.5|10|10.0) ;;
-    *) echo "ERROR: CLK_PERIOD must be 5, 7.5, or 10 ns."; exit 2 ;;
+    5|5.0|7.5|10|10.0|12.5) ;;
+    *) echo "ERROR: CLK_PERIOD must be 5, 7.5, 10, or 12.5 ns."; exit 2 ;;
 esac
 
 # Routing-layer range. I/O pins are placed on met3 (horizontal) and met2
