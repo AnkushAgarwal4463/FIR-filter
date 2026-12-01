@@ -1,350 +1,122 @@
-
 #!/usr/bin/env python3
-"""Combine FIR run artifacts into a complete expected-configuration CSV.
+"""Combine actual FIR artifacts into an audit CSV; never invent matrix rows.
 
-Supports both features.csv and fir_features.csv.
-Matches run IDs with or without the _tr0/_tr1 suffix.
-Missing configurations remain explicit rows.
-Missing measurements remain blank; unavailable values are never converted to zero.
+Discovers runs from run_conditions.csv and merges available pre-placement,
+configuration and physical-target fields. The old static 60-run expectation
+matrix is intentionally removed. Missing measurements remain blank.
 """
-
 from __future__ import annotations
-
-import argparse
-import csv
-import json
-import re
+import argparse, csv, json, re, sys
 from pathlib import Path
-from typing import Any
 
-BASE_CONFIGS = [
-    (taps, width, util)
-    for taps, widths in ((4, (8, 16)), (8, (8, 16)), (12, (8,)))
-    for width in widths
-    for util in (20, 30, 40, 50)
-]
+CORE = ["run_id","configuration_status","job_outcome","last_completed_stage",
+"failure_reason","feature_artifact_status","feature_source_file","status_source_file",
+"taps","data_width","coeff_width","acc_width","utilization","place_density",
+"clock_period","clock_period_ns","frequency_mhz"]
 
-DEFAULT_CLOCK_PERIODS = (5.0, 7.5, 10.0, 12.5, 15.0)
-
-CORE_COLUMNS = [
-    "run_id",
-    "configuration_status",
-    "job_outcome",
-    "last_completed_stage",
-    "failure_reason",
-    "feature_artifact_status",
-    "feature_source_file",
-    "status_source_file",
-    "taps",
-    "data_width",
-    "coeff_width",
-    "acc_width",
-    "utilization",
-    "place_density",
-    "clock_period",
-    "clock_period_ns",
-    "frequency_mhz",
-]
-
-
-def fmt(value: float) -> str:
-    return f"{float(value):g}"
-
-
-def make_run_id(
-    taps: int,
-    width: int,
-    util: int,
-    period: float,
-) -> str:
-    acc_width = width + 8 + 8
-    return (
-        f"fir_t{taps}_dw{width}_cw8_aw{acc_width}"
-        f"_u{util}_clk{fmt(period)}"
-    )
-
-
-def normalize_run_id(run_id: str) -> str:
-    """Remove diagnostic suffixes to obtain the base configuration ID."""
-    return re.sub(r"_tr[01]$", "", str(run_id).strip())
-
-
-def read_csv_row(path: Path) -> dict[str, Any] | None:
+def rows(path):
     try:
-        with path.open("r", newline="", encoding="utf-8-sig") as handle:
-            reader = csv.DictReader(handle)
-            row = next(reader, None)
-            return row
-    except (OSError, csv.Error):
-        return None
-
-
-def read_json(path: Path) -> dict[str, Any] | None:
+        with Path(path).open(newline="",encoding="utf-8-sig") as f:
+            return list(csv.DictReader(f))
+    except (OSError,csv.Error,UnicodeError): return []
+def one(path):
+    r=rows(path); return r[0] if r else {}
+def read_json(path):
     try:
-        value = json.loads(path.read_text(encoding="utf-8"))
-        return value if isinstance(value, dict) else None
-    except (OSError, json.JSONDecodeError):
-        return None
+        x=json.loads(path.read_text(encoding="utf-8"))
+        return x if isinstance(x,dict) else None
+    except (OSError,json.JSONDecodeError,UnicodeError): return None
+def norm(x):
+    return re.sub(r"_tr[01]$","",str(x or "").strip())
+def num(x):
+    try: return float(x) if str(x).strip() else None
+    except (TypeError,ValueError): return None
 
-
-def load_artifacts(root: Path):
-    features: dict[str, dict[str, Any]] = {}
-    statuses: dict[str, dict[str, Any]] = {}
-
-    feature_sources: dict[str, str] = {}
-    status_sources: dict[str, str] = {}
-
-    if not root.exists():
-        print(f"WARNING: Artifact directory does not exist: {root}")
-        return features, statuses, feature_sources, status_sources
-
-    # Support both known feature extractor output filenames.
-    feature_paths = sorted(
-        path
-        for path in root.rglob("*.csv")
-        if path.name.lower() in {"features.csv", "fir_features.csv"}
-    )
-
-    for path in feature_paths:
-        row = read_csv_row(path)
-        if not row:
-            continue
-
-        raw_id = row.get("run_id") or path.parent.name
-        run_id = normalize_run_id(str(raw_id))
-
-        if not run_id:
-            continue
-
-        # Keep the first valid feature file found for each configuration.
-        if run_id not in features:
-            features[run_id] = row
-            feature_sources[run_id] = str(path)
-
-    # Read status records from matrix-status and other JSON artifacts.
-    for path in sorted(root.rglob("*.json")):
-        record = read_json(path)
-        if not record:
-            continue
-
-        if not any(
-            key in record
-            for key in (
-                "job_outcome",
-                "last_completed_stage",
-                "failure_reason",
-            )
-        ):
-            continue
-
-        raw_id = record.get("run_id") or path.stem
-        run_id = normalize_run_id(str(raw_id))
-
-        if not run_id:
-            continue
-
-        if run_id not in statuses:
-            statuses[run_id] = record
-            status_sources[run_id] = str(path)
-
-    return features, statuses, feature_sources, status_sources
-
-
-def expected_runs(args):
-    if args.run_mode == "single":
-        configs = [
-            (
-                args.single_taps,
-                args.single_data_width,
-                args.single_utilization,
-            )
-        ]
-        periods = [args.single_clock_period]
-    else:
-        configs = BASE_CONFIGS
-        periods = args.clock_periods
-
-    return [
-        (int(taps), int(width), int(util), float(period))
-        for taps, width, util in configs
-        for period in periods
-    ]
-
-
-def main() -> int:
-    parser = argparse.ArgumentParser(
-        description="Combine FIR physical-design run artifacts."
-    )
-
-    parser.add_argument("--artifacts", type=Path, required=True)
-    parser.add_argument("--output", type=Path, required=True)
-
-    parser.add_argument(
-        "--run-mode",
-        choices=("sweep", "single"),
-        default="sweep",
-    )
-
-    parser.add_argument("--single-taps", type=int, default=8)
-    parser.add_argument("--single-data-width", type=int, default=8)
-    parser.add_argument("--single-utilization", type=int, default=40)
-    parser.add_argument("--single-clock-period", type=float, default=10.0)
-
-    parser.add_argument(
-        "--clock-periods",
-        default="5,7.5,10,12.5,15",
-        help="Comma-separated clock periods in ns.",
-    )
-
-    args = parser.parse_args()
-
-    if args.run_mode == "sweep":
-        try:
-            args.clock_periods = [
-                float(value.strip())
-                for value in args.clock_periods.split(",")
-                if value.strip()
-            ]
-        except ValueError:
-            parser.error("--clock-periods must contain valid numbers.")
-
-        if not args.clock_periods or any(
-            period <= 0 for period in args.clock_periods
-        ):
-            parser.error("All clock periods must be greater than zero.")
-
-    else:
-        if (
-            args.single_taps <= 0
-            or args.single_data_width <= 0
-            or args.single_utilization <= 0
-            or args.single_clock_period <= 0
-        ):
-            parser.error("Single-run configuration values must be positive.")
-
-        args.clock_periods = [args.single_clock_period]
-
-    (
-        features,
-        statuses,
-        feature_sources,
-        status_sources,
-    ) = load_artifacts(args.artifacts)
-
-    expected = expected_runs(args)
-
-    rows: list[dict[str, Any]] = []
-    extra_columns: set[str] = set()
-
-    for taps, width, util, period in expected:
-        base_run_id = make_run_id(taps, width, util, period)
-
-        feature = features.get(base_run_id, {})
-        status = statuses.get(base_run_id, {})
-
-        feature_received = bool(feature)
-        outcome = status.get("job_outcome", "")
-        stage = status.get("last_completed_stage", "")
-        failure = status.get("failure_reason", "")
-
-        if feature_received and str(outcome).lower() == "success":
-            config_status = "completed"
-        elif feature_received:
-            config_status = "features_received_status_unconfirmed"
-        elif outcome:
-            config_status = "failed_or_incomplete"
-        else:
-            config_status = "missing_artifact"
-
-        # Preserve the actual diagnostic run ID when available.
-        actual_run_id = (
-            status.get("run_id")
-            or feature.get("run_id")
-            or base_run_id
-        )
-
-        row = {
-            "run_id": actual_run_id,
-            "configuration_status": config_status,
-            "job_outcome": outcome,
-            "last_completed_stage": stage,
-            "failure_reason": failure,
-            "feature_artifact_status": (
-                "received" if feature_received else "missing"
-            ),
-            "feature_source_file": feature_sources.get(base_run_id, ""),
-            "status_source_file": status_sources.get(base_run_id, ""),
-            "taps": taps,
-            "data_width": width,
-            "coeff_width": 8,
-            "acc_width": width + 16,
-            "utilization": util,
-            "place_density": util / 100.0,
-            "clock_period": period,
-            "clock_period_ns": period,
-            "frequency_mhz": 1000.0 / period,
-        }
-
-        # Copy actual extractor measurements without inventing values.
-        for key, value in feature.items():
-            if key not in row:
-                row[key] = value
-                extra_columns.add(key)
-
-        rows.append(row)
-
-    columns = CORE_COLUMNS + sorted(
-        extra_columns - set(CORE_COLUMNS)
-    )
-
-    args.output.parent.mkdir(parents=True, exist_ok=True)
-
-    with args.output.open(
-        "w",
-        newline="",
-        encoding="utf-8",
-    ) as handle:
-        writer = csv.DictWriter(
-            handle,
-            fieldnames=columns,
-            extrasaction="ignore",
-        )
-        writer.writeheader()
-        writer.writerows(rows)
-
-    completed = sum(
-        row["configuration_status"] == "completed"
-        for row in rows
-    )
-
-    received = sum(
-        row["feature_artifact_status"] == "received"
-        for row in rows
-    )
-
-    failed = sum(
-        row["configuration_status"] == "failed_or_incomplete"
-        for row in rows
-    )
-
-    missing = sum(
-        row["configuration_status"] == "missing_artifact"
-        for row in rows
-    )
-
-    print("----------------------------------------")
-    print(f"Expected configurations: {len(rows)}")
-    print(f"Feature artifacts received: {received}")
-    print(f"Completed configurations confirmed: {completed}")
-    print(f"Failed/incomplete configurations: {failed}")
-    print(f"Missing configurations: {missing}")
-    print(f"Feature files discovered: {len(features)}")
-    print(f"Status files discovered: {len(statuses)}")
-    print(f"Combined CSV: {args.output}")
-    print("----------------------------------------")
-
+def main():
+    p=argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    p.add_argument("--artifacts",required=True,type=Path)
+    p.add_argument("--output",required=True,type=Path)
+    # Retained so the current workflow CLI does not break; actual artifacts drive output.
+    p.add_argument("--run-mode",choices=("sweep","single"),default="sweep")
+    p.add_argument("--single-taps",type=int,default=8)
+    p.add_argument("--single-data-width",type=int,default=8)
+    p.add_argument("--single-utilization",type=int,default=40)
+    p.add_argument("--single-clock-period",type=float,default=10.0)
+    p.add_argument("--clock-periods",default="")
+    a=p.parse_args()
+    if not a.artifacts.is_dir():
+        p.error(f"artifact directory does not exist: {a.artifacts}")
+    runs={}
+    for cp in sorted(a.artifacts.rglob("run_conditions.csv")):
+        d=cp.parent; c=one(cp); m=one(d/"fir_features.csv")
+        pre=one(d/"preplacement_features.csv"); target=one(d/"physical_targets.csv")
+        rid=norm(c.get("run_id") or m.get("run_id") or d.name)
+        if not rid: continue
+        if rid in runs:
+            print(f"ERROR: duplicate run_id {rid}: {runs[rid]['dir']} and {d}",file=sys.stderr)
+            return 2
+        runs[rid]={"dir":d,"conditions":c,"meta":m,"pre":pre,"targets":target}
+    statuses={}; status_paths={}
+    for jp in sorted(a.artifacts.rglob("*.json")):
+        x=read_json(jp)
+        if not x or not any(k in x for k in ("job_outcome","last_completed_stage","failure_reason")): continue
+        rid=norm(x.get("run_id") or jp.stem)
+        if rid and rid not in statuses: statuses[rid]=x; status_paths[rid]=str(jp)
+    out=[]; extras=set()
+    for rid,d in sorted(runs.items()):
+        c,m,pre,t=d["conditions"],d["meta"],d["pre"],d["targets"]
+        s=statuses.get(rid,{})
+        if pre and t: state="artifacts_complete"
+        elif pre: state="features_present_targets_missing"
+        elif t: state="targets_present_features_missing"
+        else: state="run_conditions_only"
+        period=num(c.get("clock_period_ns") or m.get("clock_period_ns"))
+        util=num(c.get("requested_utilization_percent"))
+        row={"run_id":c.get("run_id") or m.get("run_id") or rid,
+          "configuration_status":state,"job_outcome":s.get("job_outcome",""),
+          "last_completed_stage":s.get("last_completed_stage",""),
+          "failure_reason":s.get("failure_reason",""),
+          "feature_artifact_status":"received" if pre else "missing",
+          "feature_source_file":str(d["dir"]/"preplacement_features.csv") if pre else "",
+          "status_source_file":status_paths.get(rid,""),
+          "taps":m.get("taps",""),"data_width":m.get("data_width",""),
+          "coeff_width":m.get("coeff_width",""),"acc_width":m.get("acc_width",""),
+          "utilization":util if util is not None else "",
+          "place_density":c.get("place_density_target",""),
+          "clock_period":period if period is not None else "",
+          "clock_period_ns":period if period is not None else "",
+          "frequency_mhz":1000.0/period if period and period>0 else "",
+          "run_directory":str(d["dir"]),
+          "physical_targets_status":"received" if t else "missing"}
+        for section in ("conditions","pre","targets"):
+            for k,v in d[section].items():
+                if k not in row: row[k]=v; extras.add(k)
+        out.append(row)
+    for rid,s in sorted(statuses.items()):
+        if rid in runs: continue
+        row={k:"" for k in CORE}
+        row.update({"run_id":s.get("run_id",rid),
+          "configuration_status":"status_only_no_run_conditions",
+          "job_outcome":s.get("job_outcome",""),
+          "last_completed_stage":s.get("last_completed_stage",""),
+          "failure_reason":s.get("failure_reason",""),
+          "feature_artifact_status":"missing","status_source_file":status_paths.get(rid,"")})
+        out.append(row)
+    if not out:
+        print("ERROR: no run folders or status records found.",file=sys.stderr); return 1
+    fields=CORE+sorted(extras-set(CORE))
+    for r in out:
+        for k in r:
+            if k not in fields: fields.append(k)
+    a.output.parent.mkdir(parents=True,exist_ok=True)
+    with a.output.open("w",newline="",encoding="utf-8") as f:
+        w=csv.DictWriter(f,fieldnames=fields,extrasaction="ignore"); w.writeheader(); w.writerows(out)
+    complete=sum(r["configuration_status"]=="artifacts_complete" for r in out)
+    print(f"Run folders discovered: {len(runs)}")
+    print(f"Status records found: {len(statuses)}")
+    print(f"Rows written: {len(out)}")
+    print(f"Complete artifact sets: {complete}")
+    print(f"Combined CSV: {a.output}")
     return 0
 
-
-if __name__ == "__main__":
-    raise SystemExit(main())
+if __name__=="__main__": raise SystemExit(main())
